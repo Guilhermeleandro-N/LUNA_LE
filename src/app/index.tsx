@@ -17,8 +17,6 @@ import * as DocumentPicker from 'expo-document-picker';
 import ContinueReadingCard from '../components/ContinueReadingCard';
 import BookListItem from '../components/BookListItem';
 import UploadCard from '../components/UploadCard';
-import NotesList from '../components/NotesList';
-import NoteFormModal from '../components/NoteFormModal';
 import styles from '../styles/index';
 
 import {
@@ -26,12 +24,6 @@ import {
   saveReadingProgress,
   type SavedReading,
 } from '../services/readingProgress';
-import {
-  deleteNote,
-  getNotes,
-  updateNote,
-  type ReadingNote,
-} from '../services/notesStorage';
 import { resolveDocumentName } from '../utils/documentName';
 import {
   getPickedAsset,
@@ -46,34 +38,20 @@ export default function HomeScreen() {
   // Guarda os documentos que já foram abertos
   const [readings, setReadings] = useState<SavedReading[]>([]);
 
-  // Guarda as notas salvas nos documentos
-  const [notes, setNotes] = useState<ReadingNote[]>([]);
-  const [editingNote, setEditingNote] = useState<ReadingNote | null>(null);
-  const [noteModalVisible, setNoteModalVisible] = useState(false);
-
   // Controla a exibição da lista de documentos
   const [showAll, setShowAll] = useState(false);
 
-  const refreshNotes = useCallback(async () => {
-    const savedNotes = await getNotes();
-    setNotes(savedNotes);
-  }, []);
-
-  // B - Recupera as leituras e notas salvas ao abrir a tela inicial
+  // B - Recupera as leituras salvas ao abrir a tela inicial
   useFocusEffect(
     useCallback(() => {
       let active = true;
 
       async function loadLibraryData() {
         try {
-          const [savedReadings, savedNotes] = await Promise.all([
-            getSavedReadings(),
-            getNotes(),
-          ]);
+          const savedReadings = await getSavedReadings();
 
           if (active) {
             setReadings(savedReadings);
-            setNotes(savedNotes);
           }
         } catch (error) {
           console.error(
@@ -97,33 +75,6 @@ export default function HomeScreen() {
       };
     }, [])
   );
-
-  async function handleSaveEditedNote(payload: {
-    content: string;
-    selectedText?: string;
-  }) {
-    if (!editingNote) return;
-    await updateNote(editingNote.id, payload);
-    setEditingNote(null);
-    await refreshNotes();
-  }
-
-  function handleRequestDeleteNote(note: ReadingNote) {
-    Alert.alert(
-      'Excluir nota',
-      'Deseja realmente remover esta nota?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Excluir',
-          style: 'destructive',
-          onPress: () => {
-            void deleteNote(note.id).then(refreshNotes);
-          },
-        },
-      ]
-    );
-  }
 
   // B - Abre um PDF que já foi lido anteriormente
   function handleContinueReading(reading: SavedReading) {
@@ -388,42 +339,8 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {/* Seção de notas salvas */}
-        <View style={styles.sectionHeader}>
-          <View>
-            <Text style={styles.sectionCategory}>
-              Anotações e Citações
-            </Text>
-
-            <Text style={styles.sectionTitle}>
-              Minhas Notas ({notes.length})
-            </Text>
-          </View>
-        </View>
-
-        <NotesList
-          notes={notes}
-          showDocumentName
-          emptyMessage="Nenhuma nota salva ainda. Abra um PDF para marcar trechos e adicionar notas."
-          onEdit={(note) => {
-            setEditingNote(note);
-            setNoteModalVisible(true);
-          }}
-          onDelete={handleRequestDeleteNote}
-        />
-
         <UploadCard onPress={handleOpenPdf} />
       </ScrollView>
-
-      <NoteFormModal
-        visible={noteModalVisible}
-        editingNote={editingNote}
-        onClose={() => {
-          setNoteModalVisible(false);
-          setEditingNote(null);
-        }}
-        onSave={handleSaveEditedNote}
-      />
     </View>
   );
 }
