@@ -2,12 +2,21 @@ import Storage from 'expo-sqlite/kv-store';
 
 const NOTES_STORAGE_KEY = '@luna_le:notes:v1';
 
+export type HighlightRect = {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
 export interface ReadingNote {
   id: string;
   documentUri: string;
   documentName: string;
   page: number;
   selectedText?: string;
+  highlightRects?: HighlightRect[];
   content: string;
   createdAt: number;
   updatedAt: number;
@@ -47,13 +56,14 @@ export function createNote(input: {
   documentName: string;
   page: number;
   selectedText?: string;
+  highlightRects?: HighlightRect[];
   content: string;
 }): Promise<ReadingNote> {
   const run = async (): Promise<ReadingNote> => {
     const trimmedContent = input.content.trim();
-    if (!trimmedContent) {
-      throw new Error('Escreva o conteúdo da nota antes de salvar.');
-    }
+    if (!trimmedContent && !input.highlightRects?.length) {
+    throw new Error('Escreva uma nota ou selecione um trecho.');
+  }
 
     const now = Date.now();
     const note: ReadingNote = {
@@ -62,6 +72,7 @@ export function createNote(input: {
       documentName: input.documentName,
       page: Math.max(1, Math.trunc(input.page || 1)),
       selectedText: input.selectedText?.trim() || undefined,
+      highlightRects: input.highlightRects,
       content: trimmedContent,
       createdAt: now,
       updatedAt: now,

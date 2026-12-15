@@ -1,43 +1,53 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
-  View,
-  Text,
-  StyleSheet,
   ActivityIndicator,
-  TouchableOpacity,
+  Alert,
   Modal,
   ScrollView,
-  Alert,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { WebView, type WebViewProps } from 'react-native-webview';
 import { File } from 'expo-file-system';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { WebView, type WebViewProps } from 'react-native-webview';
 
-import {
-  getSavedReading,
-  saveReadingProgress,
-} from '../services/readingProgress';
+import NoteFormModal from '../components/NoteFormModal';
+import NotesList from '../components/NotesList';
 import {
   createNote,
   deleteNote,
   getNotes,
   updateNote,
+  type HighlightRect,
   type ReadingNote,
 } from '../services/notesStorage';
-import NoteFormModal from '../components/NoteFormModal';
-import NotesList from '../components/NotesList';
+import {
+  getSavedReading,
+  saveReadingProgress,
+} from '../services/readingProgress';
 import { COLORS } from '../styles/theme';
 import { resolveDocumentName } from '../utils/documentName';
 
 type PdfMessage = {
-  tipo: 'PDF_INFO' | 'PAGE_CHANGED' | 'ERRO_PDF' | 'TEXT_SELECTED';
+  tipo:
+    | 'PDF_INFO'
+    | 'PAGE_CHANGED'
+    | 'ERRO_PDF'
+    | 'TEXT_SELECTED'
+    | 'ADD_NOTE'
+    | 'HIGHLIGHT'
+    | 'READER_READY';
+
   page?: number;
   totalPages?: number;
   mensagem?: string;
   selectedText?: string;
+  rects?: HighlightRect[];
 };
 
 export default function ReaderScreen() {
@@ -81,10 +91,27 @@ export default function ReaderScreen() {
   // Estado das notas e seleção de texto
   const [notes, setNotes] = useState<ReadingNote[]>([]);
   const [selectedText, setSelectedText] = useState('');
+  const selectionRef = useRef<{
+  text: string;
+  rects: HighlightRect[];
+}>({
+  text: '',
+  rects: [],
+});
+
+const draftRef = useRef<{
+  text: string;
+  rects: HighlightRect[];
+}>({
+  text: '',
+  rects: [],
+});
   const [noteModalVisible, setNoteModalVisible] = useState(false);
   const [editingNote, setEditingNote] = useState<ReadingNote | null>(null);
   const [notesDrawerVisible, setNotesDrawerVisible] = useState(false);
   const [showSavedToast, setShowSavedToast] = useState(false);
+  // Controle do filtro de luz noturna
+  const [nightMode, setNightMode] = useState(false);
 
   const currentPageRef = useRef(1);
   const totalPagesRef = useRef(0);
@@ -112,6 +139,28 @@ export default function ReaderScreen() {
     const list = await getNotes(uri);
     setNotes(list);
   }, [uri]);
+
+  const syncHighlights = useCallback((list: ReadingNote[]) => {
+  const rects = list.flatMap(
+    (note) => note.highlightRects || []
+  );
+
+  const script =
+    '(function(){' +
+    'if (window.lunaSetHighlights) {' +
+    'window.lunaSetHighlights(' +
+    JSON.stringify(rects) +
+    ');' +
+    '}' +
+    'return true;' +
+    '})();';
+
+  webViewRef.current?.injectJavaScript(script);
+}, []);
+
+useEffect(() => {
+  syncHighlights(notes);
+}, [notes, syncHighlights]);
 
   useEffect(() => {
     void Promise.resolve().then(refreshNotes);
@@ -211,6 +260,9 @@ export default function ReaderScreen() {
     });
   }
 
+  function toggleNightMode() {
+  setNightMode((previous) => !previous);
+  }
   // B - Solicita um novo nível de zoom ao renderizador do PDF.
   function zoomBy(factor: number) {
     const script =
@@ -222,9 +274,15 @@ export default function ReaderScreen() {
   }
 
   function openNewNoteModal() {
-    setEditingNote(null);
-    setNoteModalVisible(true);
-  }
+  draftRef.current = {
+    text: selectionRef.current.text,
+    rects: [...selectionRef.current.rects],
+  };
+
+  setSelectedText(draftRef.current.text);
+  setEditingNote(null);
+  setNoteModalVisible(true);
+}
 
   async function handleSaveNote(payload: {
     content: string;
@@ -236,16 +294,29 @@ export default function ReaderScreen() {
       await updateNote(editingNote.id, payload);
     } else {
       await createNote({
-        documentUri: uri,
-        documentName,
-        page: currentPageRef.current,
-        selectedText: payload.selectedText,
-        content: payload.content,
-      });
-      setSelectedText('');
-      triggerSavedToast();
-    }
+      documentUri: uri,
+      documentName,
+      page: draftRef.current.rects[0]?.page
+        ?? currentPageRef.current,
+      selectedText: draftRef.current.text
+        || payload.selectedText,
+      highlightRects: draftRef.current.rects,
+      content: payload.content,
+    });
+  }
 
+    draftRef.current = {
+      text: '',
+      rects: [],
+    };
+
+    selectionRef.current = {
+      text: '',
+      rects: [],
+    };
+
+    setSelectedText('');
+    triggerSavedToast();
     setEditingNote(null);
     await refreshNotes();
   }
@@ -285,11 +356,67 @@ export default function ReaderScreen() {
       return;
     }
 
-    if (message.tipo === 'TEXT_SELECTED') {
-      setSelectedText((message.selectedText || '').trim());
+      if (message.tipo === 'TEXT_SELECTED') {
+      const text = (message.selectedText || '').trim();
+
+      selectionRef.current = {
+        text,
+        rects: message.rects || [],
+      };
+
+      setSelectedText(text);
       return;
     }
 
+    if (message.tipo === 'ADD_NOTE') {
+    const text = (message.selectedText || '').trim();
+    const rects = message.rects || [];
+
+    if (!text || !rects.length) return;
+
+    selectionRef.current = {
+      text,
+      rects,
+    };
+
+    openNewNoteModal();
+    return;
+  }
+
+  if (message.tipo === 'HIGHLIGHT') {
+    const text = (message.selectedText || '').trim();
+    const rects = message.rects || [];
+
+  if (!uri || !text || !rects.length) return;
+
+  void createNote({
+    documentUri: uri,
+    documentName,
+    page: rects[0].page,
+    selectedText: text,
+    highlightRects: rects,
+    content: '',
+  })
+    .then(async () => {
+      selectionRef.current = {
+        text: '',
+        rects: [],
+      };
+
+      setSelectedText('');
+      await refreshNotes();
+      triggerSavedToast();
+    })
+    .catch((error) => {
+      console.error('Erro ao salvar destaque:', error);
+      Alert.alert('Erro', 'Não foi possível salvar o destaque.');
+    });
+
+  return;
+}   if (message.tipo === 'READER_READY') {
+      syncHighlights(notes);
+      return;
+    }
     if (message.tipo === 'PDF_INFO') {
       const count = Number(message.totalPages);
 
@@ -384,6 +511,30 @@ export default function ReaderScreen() {
             height: 100%;
           }
 
+          body.night-mode {
+            background: #302820;
+          }
+
+          body.night-mode .page {
+            background: #e8d4ad;
+          }
+
+          body.night-mode .page canvas {
+            filter: sepia(0.45) brightness(0.85);
+          }
+
+          body.night-mode #selectionMenu {
+            background: #40362c;
+          }
+
+          body.night-mode #selectionMenu button {
+            color: #f5e4ca;
+          }
+
+          body.night-mode #selectionMenu button + button {
+            border-left-color: #685747;
+          }
+
           .textLayer {
             position: absolute;
             left: 0;
@@ -396,6 +547,35 @@ export default function ReaderScreen() {
             user-select: text;
             -webkit-user-select: text;
           }
+          
+          #selectionMenu {
+          display: none;
+          position: fixed;
+          z-index: 9999;
+          background: #ffffff;
+          border-radius: 10px;
+          padding: 5px;
+          box-shadow: 0 3px 12px rgba(0,0,0,0.25);
+          align-items: center;
+          white-space: nowrap;
+          user-select: none;
+          -webkit-user-select: none;
+        }
+
+        #selectionMenu button {
+          border: none;
+          background: transparent;
+          color: #333333;
+          font-family: Arial, sans-serif;
+          font-size: 14px;
+          font-weight: 600;
+          padding: 12px;
+          cursor: pointer;
+        }
+
+        #selectionMenu button + button {
+          border-left: 1px solid #dddddd;
+        }
 
           .textLayer > span {
             color: transparent;
@@ -407,6 +587,14 @@ export default function ReaderScreen() {
 
           .textLayer ::selection {
             background: rgba(92, 116, 224, 0.35);
+          }
+
+          .savedHighlight {
+            position: absolute;
+            background: rgba(255, 220, 0, 0.40);
+            pointer-events: none;
+            z-index: 2;
+            border-radius: 2px;
           }
 
           #loading {
@@ -422,6 +610,11 @@ export default function ReaderScreen() {
       <body>
         <div id="loading">Carregando páginas...</div>
         <div id="pages"></div>
+        <div id="selectionMenu">
+          <button id="highlightButton">Destacar</button>
+          <button id="addNoteButton">Adicionar nota</button>
+        </div>
+
 
         <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 
@@ -451,6 +644,7 @@ export default function ReaderScreen() {
 
           const wrappers = [];
           const textLayers = [];
+          let savedHighlights = [];
           const metrics = {};
           const renderInfo = {};
           const jobs = {};
@@ -478,13 +672,129 @@ export default function ReaderScreen() {
             }
           }
 
-          function notifySelection() {
-            const sel = window.getSelection ? window.getSelection() : null;
-            const txt = sel ? sel.toString().replace(/\\s+/g, ' ').trim() : '';
-            if (txt !== lastSelectedText) {
-              lastSelectedText = txt;
-              sendMessage('TEXT_SELECTED', { selectedText: txt });
+          const selectionMenu = document.getElementById('selectionMenu');
+
+          let menuSelection = {
+            selectedText: '',
+            rects: []
+          };
+
+          function hideSelectionMenu() {
+            selectionMenu.style.display = 'none';
+          }
+
+          function showSelectionMenu(range) {
+            const rect = range.getBoundingClientRect();
+
+            selectionMenu.style.display = 'flex';
+
+            const menuWidth = selectionMenu.offsetWidth;
+            const menuHeight = selectionMenu.offsetHeight;
+
+            const left = Math.max(
+              8,
+              Math.min(
+                rect.left + rect.width / 2 - menuWidth / 2,
+                window.innerWidth - menuWidth - 8
+              )
+            );
+
+            let top = rect.bottom + 25;
+
+            top = Math.max(
+              8,
+              Math.min(top, window.innerHeight - menuHeight - 8)
+            );
+
+            selectionMenu.style.left = left + 'px';
+            selectionMenu.style.top = top + 'px';
+          }
+
+          selectionMenu.addEventListener('pointerdown', function (event) {
+            event.preventDefault();
+          });
+
+          function handleSelectionAction(tipo) {
+            if (!menuSelection.selectedText) return;
+
+            sendMessage(tipo, menuSelection);
+            hideSelectionMenu();
+
+            const sel = window.getSelection();
+
+            if (sel) {
+              sel.removeAllRanges();
             }
+          }
+
+          document.getElementById('highlightButton')
+            .addEventListener('click', function () {
+              handleSelectionAction('HIGHLIGHT');
+            });
+
+          document.getElementById('addNoteButton')
+            .addEventListener('click', function () {
+              handleSelectionAction('ADD_NOTE');
+            });
+          function notifySelection() {
+          const sel = window.getSelection
+            ? window.getSelection()
+            : null;
+
+          const txt = sel
+            ? sel.toString().replace(/\\s+/g, ' ').trim()
+            : '';
+
+          const rects = [];
+
+          if (sel && sel.rangeCount > 0 && txt) {
+            const range = sel.getRangeAt(0);
+            const clientRects = Array.from(range.getClientRects());
+
+            clientRects.forEach(function (rect) {
+              wrappers.forEach(function (wrapper, index) {
+                const pageRect = wrapper.getBoundingClientRect();
+
+                const left = Math.max(rect.left, pageRect.left);
+                const top = Math.max(rect.top, pageRect.top);
+                const right = Math.min(rect.right, pageRect.right);
+                const bottom = Math.min(rect.bottom, pageRect.bottom);
+
+                if (
+                  right > left &&
+                  bottom > top &&
+                  pageRect.width > 0 &&
+                  pageRect.height > 0
+                ) {
+                  rects.push({
+                    page: index + 1,
+                    x: (left - pageRect.left) / pageRect.width,
+                    y: (top - pageRect.top) / pageRect.height,
+                    width: (right - left) / pageRect.width,
+                    height: (bottom - top) / pageRect.height
+                  });
+                }
+              });
+            });
+          }
+
+          lastSelectedText = txt;
+
+          menuSelection = {
+            selectedText: txt,
+            rects: rects
+          };
+
+          if (txt && rects.length > 0 && sel.rangeCount > 0) {
+            showSelectionMenu(sel.getRangeAt(0));
+          } else {
+            hideSelectionMenu();
+          }
+
+          sendMessage('TEXT_SELECTED', {
+            selectedText: txt,
+            rects: rects
+          });
           }
 
           document.addEventListener('selectionchange', function () {
@@ -494,6 +804,35 @@ export default function ReaderScreen() {
           document.addEventListener('touchend', function () {
             setTimeout(notifySelection, 120);
           });
+
+          function drawSavedHighlights() {
+            document.querySelectorAll('.savedHighlight')
+              .forEach(function (element) {
+                element.remove();
+              });
+
+            savedHighlights.forEach(function (rect) {
+              const wrapper = wrappers[rect.page - 1];
+
+              if (!wrapper) return;
+
+              const highlight = document.createElement('div');
+
+              highlight.className = 'savedHighlight';
+
+              highlight.style.left = (rect.x * 100) + '%';
+              highlight.style.top = (rect.y * 100) + '%';
+              highlight.style.width = (rect.width * 100) + '%';
+              highlight.style.height = (rect.height * 100) + '%';
+
+              wrapper.appendChild(highlight);
+            });
+          }
+
+          window.lunaSetHighlights = function (rects) {
+            savedHighlights = Array.isArray(rects) ? rects : [];
+            drawSavedHighlights();
+          };
 
           function clampZoom(value) {
             return Math.min(
@@ -1278,6 +1617,10 @@ export default function ReaderScreen() {
                   lastReportedPage = targetPage;
                   readerReady = true;
 
+                  drawSavedHighlights();
+
+                  sendMessage('READER_READY', {});
+
                   sendMessage('PAGE_CHANGED', {
                     page: targetPage
                   });
@@ -1336,6 +1679,17 @@ export default function ReaderScreen() {
   }, [pdfBase64, initialPage]);
 
   const webSource = useMemo(() => ({ html }), [html]);
+  useEffect(() => {
+    const script =
+      '(function(){' +
+      'document.body.classList.toggle("night-mode", ' +
+      JSON.stringify(nightMode) +
+      ');' +
+      'return true;' +
+      '})();';
+
+    webViewRef.current?.injectJavaScript(script);
+  }, [nightMode]);
 
   return (
     <View
@@ -1345,33 +1699,48 @@ export default function ReaderScreen() {
       ]}
     >
       {/* Cabeçalho */}
-      <View style={styles.header}>
+      <View
+          style={[
+            styles.header,
+            nightMode && {
+              backgroundColor: '#40362C',
+              borderBottomColor: '#685747',
+            },
+          ]}
+        >
         <TouchableOpacity onPress={() => router.back()}>
-          <Text style={styles.backButton}>
+          <Text
+            style={[
+              styles.backButton,
+              nightMode && { color: '#F4D4A2' },
+            ]}
+          >
             ‹ Voltar
           </Text>
         </TouchableOpacity>
 
         <View style={styles.headerInfo}>
-          <Text style={styles.title} numberOfLines={1}>
+          <Text
+            style={[
+              styles.title,
+              nightMode && { color: '#FFF1D9' },
+            ]}
+            numberOfLines={1}
+          >
             {documentName}
           </Text>
 
           {totalPages > 0 && (
-            <Text style={styles.pageLabel}>
+            <Text
+              style={[
+                styles.pageLabel,
+                nightMode && { color: '#D6C4AC' },
+              ]}
+            >
               Página {currentPage} de {totalPages}
             </Text>
           )}
         </View>
-
-        <TouchableOpacity
-          style={styles.noteButton}
-          onPress={openNewNoteModal}
-        >
-          <Text style={styles.noteButtonText}>
-            {selectedText ? '+ Nota (trecho)' : '+ Nota'}
-          </Text>
-        </TouchableOpacity>
 
         <TouchableOpacity
           style={styles.listButton}
@@ -1382,6 +1751,24 @@ export default function ReaderScreen() {
           </Text>
         </TouchableOpacity>
 
+        <TouchableOpacity
+          accessibilityLabel={
+            nightMode
+              ? 'Desativar filtro noturno'
+              : 'Ativar filtro noturno'
+          }
+          accessibilityRole="button"
+          accessibilityState={{ selected: nightMode }}
+          onPress={toggleNightMode}
+          style={[
+            styles.nightButton,
+            nightMode && styles.nightButtonActive,
+          ]}
+        >
+          <Text style={styles.nightButtonText}>
+            {nightMode ? '☀️' : '🌙'}
+          </Text>
+        </TouchableOpacity>
         <View style={styles.zoomControls}>
           <TouchableOpacity
             accessibilityLabel="Diminuir zoom"
@@ -1482,7 +1869,7 @@ export default function ReaderScreen() {
       {/* Modal de criação e edição de nota */}
       <NoteFormModal
         visible={noteModalVisible}
-        initialSelectedText={selectedText || undefined}
+        initialSelectedText={draftRef.current.text || undefined}
         editingNote={editingNote}
         onClose={() => {
           setNoteModalVisible(false);
@@ -1598,6 +1985,23 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontSize: 12,
     fontWeight: '700',
+  },
+
+  nightButton: {
+  width: 32,
+  height: 32,
+  borderRadius: 8,
+  backgroundColor: '#EEF2FF',
+  alignItems: 'center',
+  justifyContent: 'center',
+  },
+
+  nightButtonActive: {
+    backgroundColor: '#685038',
+  },
+
+  nightButtonText: {
+    fontSize: 17,
   },
 
   zoomControls: {
